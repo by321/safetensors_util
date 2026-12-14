@@ -8,7 +8,17 @@ def _need_force_overwrite(output_file:str,cmdLine:dict) -> bool:
             return True
     return False
 
+def CheckSameFile(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except FileNotFoundError:
+        return False
+
 def WriteMetadataToHeader(cmdLine:dict,in_st_file:str,in_json_file:str,output_file:str) -> int:
+    if CheckSameFile(in_st_file, output_file):
+        print(f"input file and output file are the same: {in_st_file}",file=sys.stderr)
+        return -1
+
     if _need_force_overwrite(output_file,cmdLine): return -1
 
     with open(in_json_file,"rt") as f:
@@ -23,20 +33,24 @@ def WriteMetadataToHeader(cmdLine:dict,in_st_file:str,in_json_file:str,output_fi
     s=SafeTensorsFile.open_file(in_st_file)
     js=s.get_header()
 
-    if inmeta==[]:
+    if inmeta==[] or inmeta=={}:
         js.pop("__metadata__",0)
-        print("loaded __metadata__ is an empty list, output file will not contain __metadata__ in header")
-    else:
+        print("loaded __metadata__ is empty, output file will not contain __metadata__ in header")
+    elif isinstance(inmeta, dict):
         print("adding __metadata__ to header:")
         json.dump(inmeta,fp=sys.stdout,indent=2)
-        if isinstance(inmeta,dict):
-            for k in inmeta:
-                inmeta[k]=str(inmeta[k])
-        else:
-            inmeta=str(inmeta)
-        #js["__metadata__"]=json.dumps(inmeta,ensure_ascii=False)
-        js["__metadata__"]=inmeta
+
+        newmeta = {}
+        for k, v in inmeta.items():
+            if isinstance(v, str): # value is already a string
+                newmeta[str(k)] = v
+            else: # convert non-string values to JSON strings
+                newmeta[str(k)] = json.dumps(v, ensure_ascii=False)
+        js["__metadata__"] = newmeta
         print()
+    else:
+        print("input __metadata__ must be a map (or {} or [] to write output with no metadata)", file=sys.stderr)
+        return -3
 
     newhdrbuf=json.dumps(js,separators=(',',':'),ensure_ascii=False).encode('utf-8')
     newhdrlen:int=int(len(newhdrbuf))
@@ -219,9 +233,11 @@ def _CheckLoRA_internal(s:SafeTensorsFile)->int:
 def CheckLoRA(cmdLine:dict,input_file:str)->int:
     s=SafeTensorsFile.open_file(input_file)
     i:int=_CheckLoRA_internal(s)
-    if i==0: print("looks like an OK SD 1.x LoRA file")
-    else: print("input file is not a valid SD 1.x LoRA file")
-    return 0
+    if i==0:
+        print("looks like an OK SD 1.x LoRA file")
+    else:
+        print("input file is not a valid SD 1.x LoRA file")
+    return i
 
 def ExtractData(cmdLine:dict,input_file:str,key_name:str,output_file:str)->int:
     if _need_force_overwrite(output_file,cmdLine): return -1
@@ -265,10 +281,13 @@ def CheckHeader(cmdLine:dict,input_file:str)->int:
         elif v['dtype']=="F64":
             item_size=int(8)
         else:
-            item_size=int(0)
+            item_size=int(0) #this really mean unknown item size
 
         if item_size==0:
-            if (lenv % items)!=0:
+            if items==0:
+                if lenv!=0:
+                    msgs.append("item count is 0, but length is not 0")
+            elif (lenv % items)!=0:
                 msgs.append("length not integral multiples of item count")
         else:
             len2=item_size*items
@@ -276,7 +295,7 @@ def CheckHeader(cmdLine:dict,input_file:str)->int:
                 msgs.append(f"length should be {len2}, actual length is {lenv}")
 
         if len(msgs) > 0:
-            print(f"error in f{k}:{v}:")
+            print(f"error in {k}:{v}:")
             for m in msgs:
                 print(" * ",m,sep='')
             rv=1
