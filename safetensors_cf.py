@@ -20,14 +20,24 @@ def adjust_new_header(keys:list[str],newhdr:dict)->int:
         newhdr[k]=v
     return savedbytes
 
-def convert_to_float16_clamped(float_array):
+def convert_to_float16_clamped(src):
     f16_info = np.finfo(np.float16)
-    result = float_array.astype(np.float16)
-    result = np.where(np.isposinf(result), f16_info.max, result)
-    result = np.where(np.isneginf(result), f16_info.min, result)
+    with np.errstate(over='ignore'): # silence the overflow warning; we fix those values below
+        result = src.astype(np.float16)
+
+    # finite values outside the F16 range overflowed to +/-inf during the cast; clamp them.
+    # real +/-inf in src are not finite, so they're left as inf.
+    finite = np.isfinite(src)
+    too_big   = finite & (src > f16_info.max)
+    too_small = finite & (src < f16_info.min)
+    result[too_big]   = f16_info.max
+    result[too_small] = f16_info.min
     return result
 
 def CompactFloat(cmdLine:dict,input_file:str,output_file:str)->int:
+    if safetensors_worker.CheckSameFile(input_file, output_file):
+        print(f"input file and output file are the same: {input_file}",file=sys.stderr)
+        return -1
     if safetensors_worker._need_force_overwrite(output_file,cmdLine): return -1
 
     s=SafeTensorsFile.open_file(input_file,cmdLine['quiet'])
@@ -61,7 +71,7 @@ def CompactFloat(cmdLine:dict,input_file:str,output_file:str)->int:
             buf=s.load_one_tensor(k)
             #print(hdr[k],len(buf))
             if hdr[k]['dtype']=='F32' or hdr[k]['dtype']=='F64':
-                intype=np.float32 if hdr[k]['dtype']=='F32' else np.float64
+                intype='<f4' if hdr[k]['dtype']=='F32' else '<f8' # safetensors data is always little-endian
                 data=np.frombuffer(buf,dtype=intype)
                 df16=convert_to_float16_clamped(data)
                 df16.tofile(fo)
